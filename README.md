@@ -14,30 +14,33 @@ one per line, in order.
 
 ## How it works
 
-- **Heuristic:** three disjoint additive pattern-database partitions of
-  the 15 tiles (2x2 goal blocks, goal columns, and goal rows; three
-  groups of four tiles plus one group of three each). Each group's
-  table gives, for every placement of its tiles plus the blank, the
-  minimum number of moves of that group's tiles needed to bring them
-  home. The heuristic is the maximum of the three partition sums,
-  which never overestimates the optimum.
-- **Tables:** precomputed offline by `gen_tables.py` (0-1 BFS over each
-  group's abstract state space) and stored in `tables.txt` as one
-  lzma-compressed, base64-encoded blob. The solver only decompresses
-  it at startup; it never builds tables at runtime.
+- **Heuristic:** disjoint additive pattern databases over two base
+  partitions of the 15 tiles into three groups of five, each also used
+  transposed (four partition sums, heuristic is their maximum). Each
+  group's table gives, for every placement of its tiles, the minimum
+  number of moves of that group's tiles needed to bring them home,
+  minimised over the blank position ("folded" over the blank), which
+  never overestimates the optimum.
+- **Tables:** precomputed offline by `gen.c` (0-1 BFS over each group's
+  abstract state space, then folded over the blank) and stored in
+  `tables.bin` as one zlib-compressed blob (six 2^20-byte tables,
+  about 1.1 MB on disk). The solver only decompresses it at startup;
+  it never builds tables at runtime.
 - **Search:** A* with f = g + h, one stack per f value, and a
-  transposition table. Boards are packed into 64-bit integers (one
-  nibble per cell), the twelve table indices travel in the node tuple,
-  and every group's index is updated incrementally per move. The first
-  time the goal is generated, its g is the proven optimum: no early
-  stopping, no guessed bound, no time cutoff.
+  transposition table. The folded heuristic is admissible but not
+  consistent, so the current f is allowed to drop back when a child
+  has a smaller f, keeping expansion in nondecreasing f order. Boards
+  are packed into 64-bit integers (one nibble per cell); because the
+  folded tables ignore the blank, a move only updates the moved tile's
+  group index in each partition. The first time the goal is generated
+  from a smallest-f board, its g is the proven optimum: no early
+  stopping, no guessed bound, no time cutoff, fully deterministic.
 
-Version 2 adds the row partition, replaces the first version's
-128x128 bucket grid with one stack per f, and decompresses a single
-table blob instead of eight separate streams. The first version
-passed every case but its timing runs disagreed, so it was never
-ranked; this version is built to finish the hardest file well inside
-the limit every run.
+Version 3 replaces version 2's base64+lzma table blob (slow and
+variable to decompress at startup, the likely cause of its
+nondeterministic judging) with a single zlib stream, upgrades the
+heuristic from 4+4+4+3-tile groups to folded 5+5+5-tile groups used
+in four partitions, and leans down the search node.
 
 Pure Python standard library, no network.
 
