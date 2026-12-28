@@ -301,7 +301,10 @@ def solve(board, specs, trans):
             nidx = (idxpack & clear) | const_all
             nsp = sumpack + delta
             best[nboard] = ng
-            key = ((ng + heuristic(nsp)) << 8) + 255 - ng
+            # Inline heuristic(nsp): this is the inner loop.
+            h = max(nsp & 127, (nsp >> 7) & 127,
+                    (nsp >> 14) & 127, nsp >> 21)
+            key = ((ng + h) << 8) + 255 - ng
             node = (nboard, nb | (blank << 4) | (ng << 8),
                     nidx, nsp)
             stack2 = buckets_get(key)
