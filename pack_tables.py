@@ -1,52 +1,33 @@
-"""Build tables.txt from the five unique pattern-database groups.
+"""Pack the pattern-database tables into tables.txt.
 
-Compiles gen.c, runs it once per group (the two base partitions
-share the bottom group, so five tables cover four readings),
-concatenates the raw tables in the order main.py expects,
-lzma-compresses them and base64-encodes the result as one line of
-plain text.  Run offline only; the solver never builds tables.
+Run gen.c first (cc -O2 -o gen gen.c && ./gen tables.bin), then
+this script: it takes the first three group tables (the groups
+of the partition main.py reads, as-is and transposed),
+zlib-compresses them at level 9 and writes base64 text wrapped
+at 76 columns.  The output is deterministic: same tables.bin,
+same tables.txt, byte for byte.
 """
 
 import base64
-import lzma
-import os
-import subprocess
-import sys
-import tempfile
+import zlib
 
-GROUPS = [
-    (2, 3, 4, 7, 8),
-    (1, 5, 6, 9, 10),
-    (11, 12, 13, 14, 15),
-    (1, 2, 3, 4, 5),
-    (6, 7, 8, 9, 10),
-]
+TABLE_SIZE = 1 << 20
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    with tempfile.TemporaryDirectory() as tmp:
-        gen = os.path.join(tmp, "gen")
-        subprocess.run(["cc", "-O2", "-o", gen,
-                        os.path.join(here, "gen.c")], check=True)
-        blob = b""
-        for group in GROUPS:
-            out = os.path.join(tmp, "table.bin")
-            subprocess.run([gen] + [str(t) for t in group] + [out],
-                           check=True)
-            with open(out, "rb") as handle:
-                table = handle.read()
-            if len(table) != 1 << 20:
-                raise ValueError("group %r table is %d bytes"
-                                 % (group, len(table)))
-            blob += table
+    with open("tables.bin", "rb") as handle:
+        blob = handle.read()
+    if len(blob) != 5 * TABLE_SIZE:
+        raise ValueError("tables.bin holds %d bytes, expected %d"
+                         % (len(blob), 5 * TABLE_SIZE))
     packed = base64.b64encode(
-        lzma.compress(blob, preset=9 | lzma.PRESET_EXTREME))
-    with open(os.path.join(here, "tables.txt"), "wb") as handle:
-        handle.write(packed + b"\n")
-    print("tables.txt: %d raw bytes -> %d text bytes"
-          % (len(blob), len(packed) + 1))
+        zlib.compress(blob[:3 * TABLE_SIZE], 9)).decode("ascii")
+    lines = [packed[i:i + 76] for i in range(0, len(packed), 76)]
+    with open("tables.txt", "w", encoding="ascii") as handle:
+        handle.write("\n".join(lines) + "\n")
+    print("tables.txt: %d base64 chars in %d lines"
+          % (len(packed), len(lines)))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

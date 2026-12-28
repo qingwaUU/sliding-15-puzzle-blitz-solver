@@ -14,34 +14,34 @@ one per line, in order.
 
 ## How it works
 
-- **Heuristic:** disjoint additive pattern databases over two base
-  partitions of the 15 tiles into three groups of five,
-  `(2,3,4,7,8) (1,5,6,9,10) (11,12,13,14,15)` and
-  `(1,2,3,4,5) (6,7,8,9,10) (11,12,13,14,15)`, each also read
-  transposed (four partition sums, heuristic is their maximum). Each
-  group's table gives, for every placement of its tiles, the minimum
-  number of moves of that group's tiles needed to bring them home,
-  minimised over the blank position ("folded" over the blank, goal
-  blank not pinned), which never overestimates the optimum.
+- **Heuristic:** disjoint additive pattern databases over one
+  partition of the 15 tiles into three groups of five,
+  `(2,3,4,7,8) (1,5,6,9,10) (11,12,13,14,15)`, read as-is and
+  transposed (two partition sums; the heuristic is their maximum).
+  Each group's table gives, for every placement of its tiles, the
+  minimum number of moves of that group's tiles needed to bring them
+  home, minimised over the blank position ("folded" over the blank,
+  goal blank not pinned), which never overestimates the optimum and
+  is consistent: each partition sum changes by at most one per move.
 - **Tables:** precomputed offline by `gen.c` (0-1 BFS over each
   group's abstract state space, then folded over the blank) and
-  packed by `pack_tables.py` into `tables.txt`: the five unique
-  2^20-byte tables (the partitions share the bottom group)
-  lzma-compressed and base64-encoded as plain text, about 0.54 MB,
-  so the whole repository stays well under the competition's 1 MiB
-  source-text cap. The solver only decodes it at startup; it never
-  builds tables at runtime.
-- **Search:** A* ordered by (f = g + h, deepest first) over a heap,
-  with a transposition table. Deepest-first among equal f opens
-  roughly 1.7x fewer boards than the previous version's
-  newest-first bucket stack on practice-shaped boards. The folded
-  heuristic is admissible but not consistent, so a heap (not
-  f-buckets) keeps expansion in nondecreasing f order and boards
-  reopen when reached with a smaller g. Nodes are lean: packed
-  blank/previous/g, one index list, values and partition sums
-  packed into integers, per-(tile, blank) transition constants
-  precomputed and the four reading updates unrolled. The first
-  time the goal is generated from a smallest-f board, its g is the
+  packed by `pack_tables.py` into `tables.txt`: the three
+  2^20-byte tables zlib-compressed and base64-encoded as plain
+  text, about 0.74 MB, so the whole repository stays under the
+  competition's 1 MiB source-text cap and unpacking costs about
+  20 ms. The solver only decodes it at startup; it never builds
+  tables at runtime.
+- **Search:** A* over a bucket queue keyed by (f = g + h, deepest
+  first) -- consistency makes a child's f never drop below its
+  parent's, so buckets reproduce the heap order with O(1) push/pop
+  -- with a transposition table. Nodes are lean: board, packed
+  blank/previous/g, the six group indices packed into one integer,
+  and the two partition sums packed into one integer; per-(tile,
+  blank) transition constants are precomputed and the two reading
+  updates are unrolled. Two readings expand about 1.4x as many
+  boards as four but do half the table work per child, which
+  measured faster overall on hard practice boards. The first time
+  the goal is generated from a smallest-f board, its g is the
   proven optimum: no early stopping, no guessed bound, no time
   cutoff, fully deterministic.
 
