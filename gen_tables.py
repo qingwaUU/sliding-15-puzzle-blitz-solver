@@ -9,13 +9,15 @@ nibbles (tile positions first, in group order, then the blank).  The
 start state is the goal placement of the group with the blank on its
 goal cell.  A move slides a neighbouring cell's tile into the blank:
 cost 1 if that tile belongs to the group, cost 0 otherwise (only the
-blank moves in the abstraction).  The resulting distance of a state is
-the minimum number of moves of group tiles needed to bring the group
-home, which is exactly the additive PDB value main.py sums over a
-partition.
+blank moves in the abstraction).  The resulting distance of a state
+is the minimum number of moves of group tiles needed to bring the
+group home, which is exactly the additive PDB value main.py sums
+over a partition.
 
-Each finished table is lzma-compressed and base64-encoded onto one
-line of tables.txt, in the partition/group order of main.PARTITIONS.
+The twelve finished tables (three partitions of four groups, in
+main.PARTITIONS order) are concatenated, lzma-compressed as a single
+stream and base64-encoded into tables.txt.  One stream compresses
+better than twelve and decompresses faster at solver startup.
 Entries whose nibbles are not distinct cells are unreachable and are
 stored as zero.
 """
@@ -72,16 +74,17 @@ def build_table(group):
 
 
 def main():
-    lines = []
+    tables = []
     for partition in PARTITIONS:
         for group in partition:
             table = build_table(group)
-            encoded = base64.b64encode(lzma.compress(table, preset=6))
-            lines.append(encoded.decode("ascii"))
-            print("group", group, "table", len(table),
-                  "bytes, base64 line", len(encoded), "bytes")
-    with open("tables.txt", "w", encoding="ascii") as handle:
-        handle.write("\n".join(lines) + "\n")
+            tables.append(table)
+            print("group", group, "table", len(table), "bytes")
+    blob = b"".join(tables)
+    encoded = base64.b64encode(lzma.compress(blob, preset=9))
+    print("raw", len(blob), "bytes, base64", len(encoded), "bytes")
+    with open("tables.txt", "wb") as handle:
+        handle.write(encoded + b"\n")
 
 
 if __name__ == "__main__":

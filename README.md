@@ -14,23 +14,30 @@ one per line, in order.
 
 ## How it works
 
-- **Heuristic:** two disjoint additive pattern-database partitions of
-  the 15 tiles (2x2 goal blocks, and goal columns; three groups of four
-  tiles plus one group of three each). Each group's table gives, for
-  every placement of its tiles plus the blank, the minimum number of
-  moves of that group's tiles needed to bring them home. The heuristic
-  is the maximum of the two partition sums, which never overestimates
-  the optimum.
+- **Heuristic:** three disjoint additive pattern-database partitions of
+  the 15 tiles (2x2 goal blocks, goal columns, and goal rows; three
+  groups of four tiles plus one group of three each). Each group's
+  table gives, for every placement of its tiles plus the blank, the
+  minimum number of moves of that group's tiles needed to bring them
+  home. The heuristic is the maximum of the three partition sums,
+  which never overestimates the optimum.
 - **Tables:** precomputed offline by `gen_tables.py` (0-1 BFS over each
-  group's abstract state space) and stored in `tables.txt` as
-  lzma-compressed, base64-encoded text, one line per table. The solver
-  only decompresses them at startup; it never builds tables at runtime.
-- **Search:** A* with f = g + h, a bucket queue indexed by f (deepest
-  g first within a level), and a transposition table. Boards are packed
-  into 64-bit integers (one nibble per cell) and every group's table
-  index is updated incrementally per move. The first time the goal is
-  generated, its g is the proven optimum: no early stopping, no guessed
-  bound, no time cutoff.
+  group's abstract state space) and stored in `tables.txt` as one
+  lzma-compressed, base64-encoded blob. The solver only decompresses
+  it at startup; it never builds tables at runtime.
+- **Search:** A* with f = g + h, one stack per f value, and a
+  transposition table. Boards are packed into 64-bit integers (one
+  nibble per cell), the twelve table indices travel in the node tuple,
+  and every group's index is updated incrementally per move. The first
+  time the goal is generated, its g is the proven optimum: no early
+  stopping, no guessed bound, no time cutoff.
+
+Version 2 adds the row partition, replaces the first version's
+128x128 bucket grid with one stack per f, and decompresses a single
+table blob instead of eight separate streams. The first version
+passed every case but its timing runs disagreed, so it was never
+ranked; this version is built to finish the hardest file well inside
+the limit every run.
 
 Pure Python standard library, no network.
 
