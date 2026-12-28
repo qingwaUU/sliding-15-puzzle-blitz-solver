@@ -22,10 +22,12 @@ one per line, in order.
   minimised over the blank position ("folded" over the blank), which
   never overestimates the optimum.
 - **Tables:** precomputed offline by `gen.c` (0-1 BFS over each group's
-  abstract state space, then folded over the blank) and stored in
-  `tables.bin` as one zlib-compressed blob (six 2^20-byte tables,
-  about 1.1 MB on disk). The solver only decompresses it at startup;
-  it never builds tables at runtime.
+  abstract state space, then folded over the blank) and packed by
+  `pack_tables.py` into `tables.txt`: the six 2^20-byte tables
+  lzma-compressed and base64-encoded as plain text, about 0.55 MB, so
+  the whole repository stays well under the competition's 1 MiB
+  source-text cap. The solver only decodes it at startup; it never
+  builds tables at runtime.
 - **Search:** A* with f = g + h, one stack per f value, and a
   transposition table. The folded heuristic is admissible but not
   consistent, so the current f is allowed to drop back when a child
@@ -36,11 +38,13 @@ one per line, in order.
   from a smallest-f board, its g is the proven optimum: no early
   stopping, no guessed bound, no time cutoff, fully deterministic.
 
-Version 3 replaces version 2's base64+lzma table blob (slow and
-variable to decompress at startup, the likely cause of its
-nondeterministic judging) with a single zlib stream, upgrades the
-heuristic from 4+4+4+3-tile groups to folded 5+5+5-tile groups used
-in four partitions, and leans down the search node.
+This version keeps the previous version's heuristic and search and
+only re-encodes its tables: the earlier binary zlib blob (about
+1.1 MB) broke both the 1 MiB repository cap and the source-text
+rule, while lzma compresses the same tables to about 0.41 MB, so
+base64 text fits with room to spare and still decodes in a few tens
+of milliseconds (base64 over the denser base85 because Python's
+base85 decoder is a slow Python-level loop).
 
 Pure Python standard library, no network.
 
