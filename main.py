@@ -95,6 +95,9 @@ NEIGHBOURS = (
     (8, 13), (9, 12, 14), (10, 13, 15), (11, 14),
 )
 GOAL = sum((cell + 1) << (4 * cell) for cell in range(15))
+# Neighbours with their nibble shifts, for the search inner loop.
+NEIGHBOUR_SHIFTS = tuple(
+    tuple((nb, 4 * nb) for nb in cells) for cells in NEIGHBOURS)
 IDENT = tuple(range(16))
 TRANSPOSE = tuple((cell % 4) * 4 + cell // 4 for cell in range(16))
 
@@ -218,7 +221,7 @@ def solve(board, specs, trans):
     best = {board: 0}
     best_get = best.get
     buckets_get = buckets.get
-    neighbours = NEIGHBOURS
+    neighbours = NEIGHBOUR_SHIFTS
     goal = GOAL
     while buckets:
         stack = buckets_get(cur)
@@ -235,12 +238,11 @@ def solve(board, specs, trans):
             continue
         ng = g + 1
         blank_shift = 4 * blank
-        for nb in neighbours[blank]:
+        for nb, nb_shift in neighbours[blank]:
             if nb == prev:
                 # Sliding the same tile straight back can never
                 # be part of a shortest solution.
                 continue
-            nb_shift = 4 * nb
             tile = (board >> nb_shift) & 15
             nboard = board ^ (tile << blank_shift) \
                 ^ (tile << nb_shift)
