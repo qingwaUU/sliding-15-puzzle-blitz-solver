@@ -4,13 +4,18 @@
  * the five group tiles plus the blank (six distinct cells, indexed
  * in base 16: 16^6 states).  Sliding a group tile into the blank
  * costs 1; sliding any other tile (blank moves, group tiles stay)
- * costs 0.  A 0-1 BFS from every state with the group tiles home
- * (blank anywhere else, cost 0) gives, for each abstract state,
- * the fewest group-tile moves that bring the group home.  The
- * emitted table folds over the blank: entry[p0..p4] (base 16,
- * 16^5 entries) is the minimum over blank cells distinct from the
- * tile cells.  Entries with colliding tile cells are never queried
- * and are emitted as 0.
+ * costs 0.  A 0-1 BFS from the single state with the group tiles
+ * home and the blank on its goal cell 15 (every real solution
+ * ends with the blank there, so requiring it keeps the table
+ * admissible and makes it strictly stronger than seeding from
+ * every blank cell) gives, for each abstract state, the fewest
+ * group-tile moves that bring the group home with the blank
+ * ending on cell 15.  The emitted table folds over the starting
+ * blank: entry[p0..p4] (base 16, 16^5 entries) is the minimum
+ * over blank cells distinct from the tile cells.  Entries with
+ * colliding tile cells are never queried and are emitted as 0.
+ * Transposition fixes cell 15, so the same tables serve the
+ * transposed readings in main.py.
  *
  * Usage: gen <out.bin>   (writes the five unique group tables of
  * the two partitions used by main.py, concatenated, 5 * 16^5
@@ -47,20 +52,15 @@ static void build_group(const int group[5], uint8_t *table)
 {
     memset(dist, 0xFF, NSTATES);
     int head = NSTATES / 2, tail = NSTATES / 2;
-    /* Goal states: group tiles home, blank on any other cell. */
+    /* Goal state: group tiles home, blank on goal cell 15.
+     * No group contains a tile whose home is cell 15, so this
+     * state is always valid. */
     int home = 0;
-    int occupied = 0;
-    for (int k = 0; k < 5; k++) {
+    for (int k = 0; k < 5; k++)
         home |= (group[k] - 1) << (4 * k);
-        occupied |= 1 << (group[k] - 1);
-    }
-    for (int blank = 0; blank < 16; blank++) {
-        if (occupied & (1 << blank))
-            continue;
-        int state = home | (blank << 20);
-        dist[state] = 0;
-        deque_buf[tail++] = state;
-    }
+    int start = home | (15 << 20);
+    dist[start] = 0;
+    deque_buf[tail++] = start;
     while (head < tail) {
         int state = deque_buf[head++];
         int d = dist[state];

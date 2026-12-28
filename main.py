@@ -1,91 +1,92 @@
-"""Sliding 15-puzzle: exact optimal solver, fifth version.
+"""Sliding 15-puzzle: exact optimal solver, sixth version.
 
 What changed and why
 --------------------
-The fourth version searched with a heap ordered by (f, deepest
-first), four readings of two 5-5-5 partitions, five pattern
-tables unpacked from lzma text, and a node carrying a
-twelve-element index list.  It was fast on typical files but
-failed one of the seven scoring files outright, which points at
-resource blowup on the hardest board rather than a wrong answer:
-a heap retains every generated node, each push/pop costs
-log(heap) tuple comparisons, the index list is copied per child,
-and lzma unpacking of five 1 MiB tables is paid on every file.
+The third version was timed and ranked (cpu_us 4,790,000) with
+four readings of two 5-5-5 partitions and lzma tables, but its
+search carried a twelve-element index list per node.  The fifth
+version cut that cost with a bucket queue and a lean packed
+node, yet it also weakened the heuristic in two ways: it read
+only two partitions instead of four, and its tables were built
+with the blank's goal cell unpinned, which is a strictly weaker
+table (the pinned table is everywhere at least as large, and
+strictly larger on hundreds of thousands of entries).  It
+passed all seven cases but was never timed, which points at
+the timing stage's budget being blown on the hardest boards by
+the extra expansions, the same failure shape as the fourth
+version's one failed file.
 
-This version keeps the same heuristic family and cuts the
-per-node and per-file costs, measured on self-generated
-practice boards (walked and random boards, optima up to 57,
-cross-checked between variants):
+This version combines the parts that each proved themselves:
 
-* Two readings instead of four: one 5-5-5 partition,
-  (2,3,4,7,8) (1,5,6,9,10) (11,12,13,14,15), read as-is and
-  transposed.  Expansions grow about 1.4x, but each child
-  update does half the table work, so total search time falls;
-  on 56 hard boards the two-reading search took 5.9 s against
-  10.4 s for four readings with the same queue.
-* Three tables instead of five, zlib instead of lzma: the
-  deflated, base64 text is about 0.74 MB (under the 1 MiB cap)
-  and unpacks in about 20 ms instead of about 75 ms.
-* A bucket queue instead of a heap.  The heuristic is
-  consistent -- each partition sum changes by at most one per
-  move, so their maximum does too -- hence a child's f is never
-  below its parent's, and a same-f child sits exactly one
-  bucket deeper.  Buckets keyed by (f, deepest first) with a
-  pointer that can step back one slot therefore reproduce the
-  heap's (f, -g) order with O(1) push/pop and no key compares.
-* A lean node: (board, blank/previous/g packed in one integer,
-  the six group indices packed 20 bits each in one integer, the
-  two partition sums packed seven bits each).  No list copy per
-  child and no packed-values field; a group's old value is one
-  table read at its old index.  Per (tile, blank) transition
-  constants are precomputed and the two reading updates are
-  unrolled.
+* The third version's heuristic exactly: two base partitions,
+  (2,3,4,7,8) (1,5,6,9,10) (11,12,13,14,15) and
+  (1,2,3,4,5) (6,7,8,9,10) (11,12,13,14,15), each also read
+  transposed, five unique folded tables with the blank pinned
+  to its goal cell in the table construction, packed lzma +
+  base64 as one line of text (about 0.55 MB, under the 1 MiB
+  source cap; zlib on the same tables would be over 1.2 MB).
+* The fifth version's search: a bucket queue keyed by
+  (f = g + h, deepest first) with O(1) push/pop, and a lean
+  node -- board, blank/previous/g packed in one integer, the
+  twelve group indices packed 20 bits each in one integer, the
+  four partition sums packed seven bits each -- generalised
+  from two readings to four, with per-(tile, blank) transition
+  constants precomputed for all four readings and no index
+  list copied per child.
 
 Method
 ------
 Disjoint additive pattern databases.  For a group of five
 tiles, its table holds, for every placement of the group's
 tiles, the fewest moves of that group's tiles that bring them
-home, minimised over the blank position ("folded" over the
-blank; the goal blank is not pinned, so the transposed reading
-of the same tables stays admissible).  Sliding a group tile
-costs 1 in the abstract space behind the table and sliding any
-other tile costs 0, so a real solution moves each group at
-least its table value many times; the groups of a partition
-are disjoint, so each partition sum, and therefore their
-maximum, never overestimates the true optimum.  Tables are
-built offline by gen.c (0-1 BFS per group) and packed by
-pack_tables.py into tables.txt, zlib-compressed and
-base64-encoded plain text; the solver only unpacks them.
+home with the blank ending on its goal cell 15, minimised over
+the starting blank position ("folded" over the blank).  In the
+abstract space behind the table, sliding a group tile costs 1
+and sliding any other tile costs 0, so a real solution moves
+each group at least its table value many times; the groups of
+a partition are disjoint, so each partition sum, and therefore
+their maximum, never overestimates the true optimum.  The
+transposed reading reuses the same tables at transposed tile
+positions; transposition fixes cell 15, so the blank pinning
+stays valid.  Tables are built offline by gen.c (0-1 BFS per
+group) and packed by pack_tables.py into tables.txt; the
+solver only unpacks them.
 
-The search is A* over the bucket queue with a transposition
-table mapping each board to the best g reached; a board reached
-again with a smaller g is reopened, and sliding the same tile
-straight back is pruned (it can never belong to a shortest
-solution).  The goal is returned the first time it is generated
-from a board with the smallest f in the queue: that board has
-h >= 1, so the returned g + 1 is at most its f, and every
-queued board has f at least as large and can only lead to
-solutions of at least its f, so no shorter solution exists.
+Folding has one subtlety: the folded heuristic is admissible
+but not consistent -- one move can lower a folded group value
+by more than 1, because the minimising blank position can
+change.  So a child's f can be smaller than its parent's f.
+The bucket queue handles this explicitly: whenever a child
+lands in a bucket below the current pointer, the pointer steps
+back to that bucket, so boards are always expanded in
+nondecreasing f order (deepest first within one f).  A
+transposition table maps each board to the best g reached and
+reopens a board reached again with a smaller g; sliding the
+same tile straight back is pruned, as it can never belong to a
+shortest solution.  The goal is returned the first time it is
+generated from a board with the smallest f in the queue: that
+board has h >= 1, so the returned g + 1 is at most its f, and
+every queued board has f at least as large and can only lead
+to solutions of at least its f, so no shorter solution exists.
 The answer is the proven optimum, every run: no time cutoff,
-no randomness, no hash-order dependence (the dicts are used
-only for lookups, neighbour order is fixed).
+no randomness, no hash-order dependence (dicts are used only
+for lookups, neighbour order is fixed).
 
 Because the folded tables do not mention the blank, a move
 changes only the moved tile's group index in each reading;
 every other index travels unchanged in the packed node.
 
-Input/output: read the single file in /input (1-14 boards, four
-lines of four integers each, no separators) and write
-/output/<id>.out with the optimal move count of each board, one
-per line, in order.  With no /input file, boards are read from
-stdin and answers printed, for local checks.
+Input/output: read the single file in /input (1-14 boards,
+four lines of four integers each, no separators) and write
+/output/<id>.out with the optimal move count of each board,
+one per line, in order.  With no /input file, boards are read
+from stdin and answers printed, for local checks.
 """
 
 import base64
+import lzma
 import os
 import sys
-import zlib
 
 # Neighbour cells of each of the 16 cells, row-major.
 NEIGHBOURS = (
@@ -101,9 +102,18 @@ NEIGHBOUR_SHIFTS = tuple(
 IDENT = tuple(range(16))
 TRANSPOSE = tuple((cell % 4) * 4 + cell // 4 for cell in range(16))
 
-# The one base partition; its three groups are the three tables
-# in tables.txt, in this order.
-GROUPS = ((2, 3, 4, 7, 8), (1, 5, 6, 9, 10), (11, 12, 13, 14, 15))
+# The five unique groups, in tables.txt order.  The two base
+# partitions are groups (0, 1, 2) and (3, 4, 2): the
+# (11, 12, 13, 14, 15) group is shared, so its table is stored
+# once and read by both partitions and both transposes.
+GROUPS = (
+    (2, 3, 4, 7, 8),
+    (1, 5, 6, 9, 10),
+    (11, 12, 13, 14, 15),
+    (1, 2, 3, 4, 5),
+    (6, 7, 8, 9, 10),
+)
+BASE_PARTITIONS = ((0, 1, 2), (3, 4, 2))
 TABLE_SIZE = 1 << 20
 
 
@@ -113,34 +123,39 @@ def transpose_tile(tile):
 
 
 def build_specs(tables):
-    """Two readings: the partition and its transpose.
+    """Four readings: each base partition and its transpose.
 
     A reading is a list of (table, group_tiles, cell_map): for
     the transposed reading the group tiles are transposed and
     tile positions are mapped through TRANSPOSE before indexing
     the same table the base group uses.
     """
-    return [
-        [(tables[i], GROUPS[i], IDENT) for i in range(3)],
-        [(tables[i],
-          tuple(transpose_tile(tile) for tile in GROUPS[i]),
-          TRANSPOSE) for i in range(3)],
-    ]
+    specs = []
+    for partition in BASE_PARTITIONS:
+        specs.append([(tables[gi], GROUPS[gi], IDENT)
+                      for gi in partition])
+        specs.append([(tables[gi],
+                       tuple(transpose_tile(tile)
+                             for tile in GROUPS[gi]),
+                       TRANSPOSE)
+                      for gi in partition])
+    return specs
 
 
 def build_transitions(specs):
-    """trans[tile][blank]: one flat update tuple.
+    """trans[tile][blank]: one flat update tuple for 4 readings.
 
-    (shift0, nibble_mask0, const0, table0,
-     shift1, nibble_mask1, const1, table1,
-     index_clear_mask, index_const)
+    (shift0, nibble_mask0, const0, table0, ..., shift3,
+     nibble_mask3, const3, table3, index_clear_mask, index_const)
 
-    Reading r's group for this tile sits in slot r * 3 + group of
-    the packed index integer (20 bits per slot).  shift/nibble
-    locate the moved tile's nibble inside that slot's group
-    index, const is the nibble value after the tile slides into
-    blank, and index_clear_mask/index_const rewrite both slots
-    of the packed index integer in one step.
+    Reading r's group for this tile sits in slot r * 3 + group
+    of the packed index integer (20 bits per slot, 12 slots).
+    shift/nibble locate the moved tile's nibble inside that
+    slot's group index, const is the nibble value after the
+    tile slides into blank, and index_clear_mask/index_const
+    rewrite all four slots of the packed index integer in one
+    step.  Every tile belongs to exactly one group in each
+    reading, so each transition updates exactly four slots.
     """
     trans = [None] * 16
     for tile in range(1, 16):
@@ -150,7 +165,8 @@ def build_transitions(specs):
                 if tile in group:
                     slot = r * 3 + gi
                     per_reading.append(
-                        (slot, 4 * group.index(tile), table, cell_map))
+                        (slot, 4 * group.index(tile), table,
+                         cell_map))
         per_blank = []
         for blank in range(16):
             fields = []
@@ -169,17 +185,24 @@ def build_transitions(specs):
 
 
 def load_tables():
-    """Decode the three PDB tables from tables.txt by main.py."""
+    """Decode the five PDB tables from tables.txt by main.py.
+
+    The file holds one line of base64 text: the
+    lzma-compressed concatenation of the five unique tables in
+    GROUPS order, each indexed directly by the packed tile
+    positions.  Entries whose nibbles are not distinct cells
+    are never looked up.
+    """
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "tables.txt")
     with open(path, "rb") as handle:
         text = handle.read().split()
-    blob = zlib.decompress(base64.b64decode(b"".join(text)))
-    if len(blob) != 3 * TABLE_SIZE:
+    blob = lzma.decompress(base64.b64decode(b"".join(text)))
+    if len(blob) != 5 * TABLE_SIZE:
         raise ValueError("tables.txt holds %d raw bytes, expected %d"
-                         % (len(blob), 3 * TABLE_SIZE))
+                         % (len(blob), 5 * TABLE_SIZE))
     return [blob[i * TABLE_SIZE:(i + 1) * TABLE_SIZE]
-            for i in range(3)]
+            for i in range(5)]
 
 
 def initial_state(board, specs):
@@ -203,19 +226,25 @@ def initial_state(board, specs):
     return pos[0], idxpack, sumpack
 
 
+def heuristic(sumpack):
+    """Largest of the four packed partition sums."""
+    return max(sumpack & 127, (sumpack >> 7) & 127,
+               (sumpack >> 14) & 127, sumpack >> 21)
+
+
 def solve(board, specs, trans):
     """Proven optimal move count for one packed board."""
     if board == GOAL:
         return 0
     blank, idxpack, sumpack = initial_state(board, specs)
-    a, b = sumpack & 127, sumpack >> 7
-    h = a if a > b else b
-    # Bucket queue keyed by (f << 7) + 127 - g: smallest f
-    # first, deepest board first among equal f.  prev starts as
-    # blank itself: no neighbour equals blank, so nothing is
-    # pruned on the first move (a sentinel of 15 would wrongly
-    # prune a first move into cell 15).
-    cur = (h << 7) + 127
+    # Bucket queue keyed by (f << 8) + 255 - g: smallest f
+    # first, deepest board first among equal f.  g never
+    # reaches 256 (expanded boards have g <= f <= optimum
+    # <= 80), so the key fields never collide.  prev starts
+    # as blank itself: no neighbour equals blank, so nothing
+    # is pruned on the first move (a sentinel of 15 would
+    # wrongly prune a first move into cell 15).
+    cur = (heuristic(sumpack) << 8) + 255
     buckets = {cur: [(board, blank | (blank << 4),
                       idxpack, sumpack)]}
     best = {board: 0}
@@ -250,23 +279,29 @@ def solve(board, specs, trans):
                 continue
             if nboard == goal:
                 return ng
-            # Update the moved tile's group in each reading; all
-            # other indices are unchanged because the folded
-            # tables ignore the blank.
+            # Update the moved tile's group in each of the four
+            # readings; all other indices are unchanged because
+            # the folded tables ignore the blank.
             (shift0, mask0, const0, table0,
              shift1, mask1, const1, table1,
+             shift2, mask2, const2, table2,
+             shift3, mask3, const3, table3,
              clear, const_all) = trans[tile][blank]
             old = (idxpack >> shift0) & 1048575
-            delta0 = table0[(old & mask0) | const0] - table0[old]
+            delta = table0[(old & mask0) | const0] - table0[old]
             old = (idxpack >> shift1) & 1048575
-            delta1 = table1[(old & mask1) | const1] - table1[old]
+            delta += (table1[(old & mask1) | const1]
+                      - table1[old]) << 7
+            old = (idxpack >> shift2) & 1048575
+            delta += (table2[(old & mask2) | const2]
+                      - table2[old]) << 14
+            old = (idxpack >> shift3) & 1048575
+            delta += (table3[(old & mask3) | const3]
+                      - table3[old]) << 21
             nidx = (idxpack & clear) | const_all
-            nsp = sumpack + delta0 + (delta1 << 7)
+            nsp = sumpack + delta
             best[nboard] = ng
-            a = nsp & 127
-            b = nsp >> 7
-            m = a if a > b else b
-            key = ((ng + m) << 7) + 127 - ng
+            key = ((ng + heuristic(nsp)) << 8) + 255 - ng
             node = (nboard, nb | (blank << 4) | (ng << 8),
                     nidx, nsp)
             stack2 = buckets_get(key)
@@ -275,8 +310,10 @@ def solve(board, specs, trans):
             else:
                 stack2.append(node)
             if key < cur:
-                # A same-f child is one bucket deeper than its
-                # parent; step the pointer back to it.
+                # The folded heuristic is not consistent, so a
+                # child's f can drop below the current bucket;
+                # step the pointer back so expansion stays in
+                # nondecreasing f order.
                 cur = key
     raise ValueError("board is not solvable")
 
@@ -309,6 +346,8 @@ def main():
         name = names[0]
         with open(os.path.join("/input", name), "rb") as handle:
             boards = parse_boards(handle.read())
+        # A file may repeat a board; solve each distinct board
+        # once.
         cache = {}
         answers = []
         for board in boards:
