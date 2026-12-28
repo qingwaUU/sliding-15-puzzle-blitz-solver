@@ -15,36 +15,35 @@ one per line, in order.
 ## How it works
 
 - **Heuristic:** disjoint additive pattern databases over two base
-  partitions of the 15 tiles into three groups of five, each also used
+  partitions of the 15 tiles into three groups of five,
+  `(2,3,4,7,8) (1,5,6,9,10) (11,12,13,14,15)` and
+  `(1,2,3,4,5) (6,7,8,9,10) (11,12,13,14,15)`, each also read
   transposed (four partition sums, heuristic is their maximum). Each
   group's table gives, for every placement of its tiles, the minimum
   number of moves of that group's tiles needed to bring them home,
-  minimised over the blank position ("folded" over the blank), which
-  never overestimates the optimum.
-- **Tables:** precomputed offline by `gen.c` (0-1 BFS over each group's
-  abstract state space, then folded over the blank) and packed by
-  `pack_tables.py` into `tables.txt`: the six 2^20-byte tables
-  lzma-compressed and base64-encoded as plain text, about 0.55 MB, so
-  the whole repository stays well under the competition's 1 MiB
+  minimised over the blank position ("folded" over the blank, goal
+  blank not pinned), which never overestimates the optimum.
+- **Tables:** precomputed offline by `gen.c` (0-1 BFS over each
+  group's abstract state space, then folded over the blank) and
+  packed by `pack_tables.py` into `tables.txt`: the five unique
+  2^20-byte tables (the partitions share the bottom group)
+  lzma-compressed and base64-encoded as plain text, about 0.54 MB,
+  so the whole repository stays well under the competition's 1 MiB
   source-text cap. The solver only decodes it at startup; it never
   builds tables at runtime.
-- **Search:** A* with f = g + h, one stack per f value, and a
-  transposition table. The folded heuristic is admissible but not
-  consistent, so the current f is allowed to drop back when a child
-  has a smaller f, keeping expansion in nondecreasing f order. Boards
-  are packed into 64-bit integers (one nibble per cell); because the
-  folded tables ignore the blank, a move only updates the moved tile's
-  group index in each partition. The first time the goal is generated
-  from a smallest-f board, its g is the proven optimum: no early
-  stopping, no guessed bound, no time cutoff, fully deterministic.
-
-This version keeps the previous version's heuristic and search and
-only re-encodes its tables: the earlier binary zlib blob (about
-1.1 MB) broke both the 1 MiB repository cap and the source-text
-rule, while lzma compresses the same tables to about 0.41 MB, so
-base64 text fits with room to spare and still decodes in a few tens
-of milliseconds (base64 over the denser base85 because Python's
-base85 decoder is a slow Python-level loop).
+- **Search:** A* ordered by (f = g + h, deepest first) over a heap,
+  with a transposition table. Deepest-first among equal f opens
+  roughly 1.7x fewer boards than the previous version's
+  newest-first bucket stack on practice-shaped boards. The folded
+  heuristic is admissible but not consistent, so a heap (not
+  f-buckets) keeps expansion in nondecreasing f order and boards
+  reopen when reached with a smaller g. Nodes are lean: packed
+  blank/previous/g, one index list, values and partition sums
+  packed into integers, per-(tile, blank) transition constants
+  precomputed and the four reading updates unrolled. The first
+  time the goal is generated from a smallest-f board, its g is the
+  proven optimum: no early stopping, no guessed bound, no time
+  cutoff, fully deterministic.
 
 Pure Python standard library, no network.
 

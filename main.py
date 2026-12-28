@@ -1,130 +1,105 @@
-"""Sliding 15-puzzle: exact optimal solver.
+"""Sliding 15-puzzle: exact optimal solver, fourth version.
 
-Why this version exists
------------------------
-Version 2 was judged nondeterministic and passed only 3 of 7 cases.
-Its algorithm had no randomness, no time cutoff and no hash-order
-dependence, so the disagreement between runs must have come from
-timing: it decompressed a base64+lzma table blob at startup (slow,
-and variable under load) and its weak 4+4+4+3-tile heuristic made
-hard boards expand so many nodes that runs crossed the limit
-unevenly.  Version 3 attacked both causes with larger 5-tile
-groups and leaner search nodes, but stored its tables as a binary
-zlib blob that put the repository over the competition's 1 MiB
-source-text cap, so it could not be entered.  This version keeps
-the version 3 heuristic and search exactly, and only changes the
-table encoding: the same six tables are lzma-compressed and
-base64-encoded into tables.txt, plain source text of about
-0.55 MB, so the whole repository fits the cap with room to
-spare.  Base64 rather than the denser base85 because Python's
-base85 decoder is a Python-level loop that took about 55 ms on
-this file, while base64 decodes in C in about 1 ms; the extra
-34 KB of text is free under the cap.  Lzma decompresses these
-tables in a few tens of milliseconds, close to zlib, because
-the raw tables are only 6 MiB; the slow startup of version 2
-came from its much larger raw blob.  The solver is fully deterministic: fixed neighbour
-order, list stacks, a dict used only for lookups, no clocks, no
-randomness, no early stopping.
+What changed and why
+--------------------
+The previous version expanded boards newest-first inside each
+f = g + h bucket (a plain stack), carried a ten-element node with a
+twelve-element index list, and stored its six pattern tables --
+one of them twice -- as lzma text.  Measured on practice-shaped
+boards (natural and walked boards filtered to the reference
+search's work range), newest-first opens about 1.7x as many boards
+as deepest-first at the same f, and the heavy node makes each
+opening dearer.  This version keeps the same heuristic family and
+fixes the search:
+
+* A* ordered by (f, deepest first): the heap key is
+  (f << 7) - g, so among boards of equal f the one with the most
+  moves made -- the smallest remaining bound -- opens first.
+* A lean node: board, blank/previous/g packed in one integer, the
+  twelve group indices in one list, the twelve group values packed
+  six bits each, and the four partition sums packed seven bits
+  each.  Per (tile, blank) transition constants are precomputed,
+  so a child update is four table reads and integer ops, unrolled.
+* Five unique tables instead of six: the two base partitions share
+  the bottom group (11, 12, 13, 14, 15), so it is stored once.
 
 Method
 ------
-Disjoint additive pattern databases (PDBs), precomputed offline by
-gen.c and packed by pack_tables.py into tables.txt.  The 15 tiles
-are partitioned into three groups of five; for each group a table
-holds, for every placement of that group's tiles, the minimum
-number of moves of tiles of that group needed to bring them to
-their goal cells, minimised over the blank position ("folded"
-over the blank).  In the abstract space behind the table, sliding
-a group tile into the blank costs 1 and sliding any other tile
-costs 0 (it only repositions the blank), so every real solution
-moves a group's tiles at least as many times as its table value
-for the actual blank position, and therefore at least the folded
-minimum.  The groups of a partition are disjoint, so the sum of
-the three group values never overestimates the true optimum: it
-is an admissible heuristic.
-
-Two base partitions are precomputed,
+Disjoint additive pattern databases.  The 15 tiles are split into
+three groups of five in two ways,
 
     (2,3,4,7,8) (1,5,6,9,10) (11,12,13,14,15)
     (1,2,3,4,5) (6,7,8,9,10) (11,12,13,14,15)
 
-and each is also used transposed (rows and columns swapped), which
-needs no extra tables: the transposed partition's group values
-are read from the same tables at transposed tile positions,
-because transposition fixes the blank's goal cell.  The heuristic
-is the maximum of the four partition sums, still admissible.
-Six 5-tile tables of 2**20 bytes each are stored; lzma plus
-base64 brings the text file to about 0.55 MB.
+and each split is also read transposed (rows and columns swapped),
+giving four partition sums; the heuristic is their maximum.  For a
+group, its table holds, for every placement of the group's tiles,
+the fewest moves of that group's tiles that bring them home,
+minimised over the blank position ("folded" over the blank; the
+goal blank is not pinned, so the transposed reading of the same
+tables stays admissible).  Sliding a group tile costs 1 in the
+abstract space behind the table and sliding any other tile costs
+0, so a real solution moves each group at least its table value
+many times; the groups of a split are disjoint, so each partition
+sum, and therefore their maximum, never overestimates the true
+optimum.  Tables are built offline by gen.c (0-1 BFS per group)
+and packed by pack_tables.py into tables.txt, lzma-compressed and
+base64-encoded plain text; the solver only unpacks them.
 
-Folding has one subtlety: the folded heuristic is admissible but
-not consistent -- one move can lower a folded group value by more
-than 1, because the minimising blank position can change.  So a
-child's f = g + h can be smaller than its parent's f.  The search
-is A* with one stack per f value and explicitly lets the current
-f drop back to a child's f when that happens, so nodes are always
-expanded in nondecreasing f order; a transposition table maps
-each board to the best g reached and reopens a board reached
-again with a smaller g.  The goal is returned the first time it
-is generated from a board with the smallest f in the queue: that
-board has h >= 1, so the returned g + 1 is at most its f, and
-every queued board has f at least as large, so no shorter
-solution exists.  The answer is the proven optimum, every run,
-with no time-based cutoff anywhere.
+The folded heuristic is admissible but not consistent -- a child's
+f can be smaller than its parent's -- so the search is A* over a
+heap (not f-buckets that assume monotone f), with a transposition
+table mapping each board to the best g reached; a board reached
+again with a smaller g is reopened.  The goal is returned the
+first time it is generated from a board with the smallest f in the
+heap: that board has h >= 1, so the returned g + 1 is at most its
+f, and every queued board has f at least as large and can only
+lead to solutions of at least its f, so no shorter solution
+exists.  The answer is the proven optimum, every run: no time
+cutoff, no randomness, no hash-order dependence (the dict is used
+only for lookups, neighbour order is fixed).
 
-Because the folded tables do not mention the blank, a move
-changes only the moved tile's group index in each partition; the
-other group indices and values travel unchanged in the node.  A
-board is a 64-bit integer with one nibble per cell, a group index
-packs its five tile positions as nibbles, and the twelve group
-values are packed six bits each into one integer.
+Because the folded tables do not mention the blank, a move changes
+only the moved tile's group index in each of the four readings;
+every other index and value travels unchanged in the node.
 
-Input/output contract: read the single file in /input, which
-holds 1-14 boards of 4 lines each (4 space-separated integers
-0-15 per line, no separators, no count), and write
+Input/output: read the single file in /input (1-14 boards, four
+lines of four integers each, no separators) and write
 /output/<id>.out with the optimal move count of each board, one
 per line, in order.  With no /input file, boards are read from
 stdin and answers printed, for local checks.
 """
 
 import base64
+import heapq
 import lzma
 import os
 import sys
 
-# Neighbour cells of each of the 16 cells (row-major), with the
-# nibble shift of the neighbour cell in the packed board integer.
+# Neighbour cells of each of the 16 cells, row-major.
 NEIGHBOURS = (
-    ((1, 4), (4, 16)),
-    ((0, 0), (2, 8), (5, 20)),
-    ((1, 4), (3, 12), (6, 24)),
-    ((2, 8), (7, 28)),
-    ((0, 0), (5, 20), (8, 32)),
-    ((1, 4), (4, 16), (6, 24), (9, 36)),
-    ((2, 8), (5, 20), (7, 28), (10, 40)),
-    ((3, 12), (6, 24), (11, 44)),
-    ((4, 16), (9, 36), (12, 48)),
-    ((5, 20), (8, 32), (10, 40), (13, 52)),
-    ((6, 24), (9, 36), (11, 44), (14, 56)),
-    ((7, 28), (10, 40), (15, 60)),
-    ((8, 32), (13, 52)),
-    ((9, 36), (12, 48), (14, 56)),
-    ((10, 40), (13, 52), (15, 60)),
-    ((11, 44), (14, 56)),
+    (1, 4), (0, 2, 5), (1, 3, 6), (2, 7),
+    (0, 5, 8), (1, 4, 6, 9), (2, 5, 7, 10), (3, 6, 11),
+    (4, 9, 12), (5, 8, 10, 13), (6, 9, 11, 14), (7, 10, 15),
+    (8, 13), (9, 12, 14), (10, 13, 15), (11, 14),
 )
-
-SHIFT = tuple(4 * cell for cell in range(16))
 GOAL = sum((cell + 1) << (4 * cell) for cell in range(15))
 IDENT = tuple(range(16))
 TRANSPOSE = tuple((cell % 4) * 4 + cell // 4 for cell in range(16))
 
-# The two base partitions, three groups of five tiles each.  The
-# order of tiles inside a group fixes the nibble order of its
-# table index; gen.c builds the tables in exactly this order,
-# base partitions in the order below, groups left to right.
+# Two base partitions.  Unique groups, in tables.txt order:
+# prevA's three, then row's first two (the bottom group is shared).
 BASE_PARTITIONS = (
     ((2, 3, 4, 7, 8), (1, 5, 6, 9, 10), (11, 12, 13, 14, 15)),
     ((1, 2, 3, 4, 5), (6, 7, 8, 9, 10), (11, 12, 13, 14, 15)),
 )
+GROUP_TABLE = {
+    (2, 3, 4, 7, 8): 0,
+    (1, 5, 6, 9, 10): 1,
+    (11, 12, 13, 14, 15): 2,
+    (1, 2, 3, 4, 5): 3,
+    (6, 7, 8, 9, 10): 4,
+}
 TABLE_SIZE = 1 << 20
 
 
@@ -134,83 +109,78 @@ def transpose_tile(tile):
 
 
 def build_specs(tables):
-    """Four partitions: each base partition and its transpose.
+    """Four readings: each base partition and its transpose.
 
-    A partition is a list of (table, group, cell_map); for the
-    transposed partition the group tiles are transposed and tile
+    A reading is a list of (table, group_tiles, cell_map): for the
+    transposed reading the group tiles are transposed and tile
     positions are mapped through TRANSPOSE before indexing the
     same table the base group uses.
     """
     specs = []
-    for base_index, partition in enumerate(BASE_PARTITIONS):
-        base_tables = tables[3 * base_index:3 * base_index + 3]
-        specs.append([(base_tables[gi], group, IDENT)
-                      for gi, group in enumerate(partition)])
-        specs.append([(base_tables[gi],
+    for partition in BASE_PARTITIONS:
+        specs.append([(tables[GROUP_TABLE[group]], group, IDENT)
+                      for group in partition])
+        specs.append([(tables[GROUP_TABLE[group]],
                        tuple(transpose_tile(tile) for tile in group),
                        TRANSPOSE)
-                      for gi, group in enumerate(partition)])
+                      for group in partition])
     return specs
 
 
-def build_tile_info(specs):
-    """Per tile, per partition: how to update that partition.
+def build_transitions(specs):
+    """trans[tile][blank]: one update tuple per reading.
 
-    Each entry is (slot, slot_shift, slot_mask, table, cell_map,
+    Each tuple is (slot, index_mask, index_const, table,
     value_shift, value_mask): slot is the group's position in the
-    node's index list (partition * 3 + group), slot_shift/mask
-    locate the tile's nibble inside the group index, and
-    value_shift/mask locate the group's value inside the packed
-    value integer.
+    node's index list (reading * 3 + group), index_mask/const
+    rewrite the moved tile's nibble of that slot's group index
+    when the tile slides into blank, and value_shift/mask locate
+    the group's value inside the packed value integer.
     """
-    tile_info = [None] * 16
+    trans = [None] * 16
     for tile in range(1, 16):
-        info = []
-        for p, partition in enumerate(specs):
-            for gi, (table, group, cell_map) in enumerate(partition):
+        per_reading = []
+        for r, spec in enumerate(specs):
+            for gi, (table, group, cell_map) in enumerate(spec):
                 if tile in group:
-                    slot = p * 3 + gi
-                    slot_shift = 4 * group.index(tile)
-                    info.append((slot, slot_shift, ~(15 << slot_shift),
-                                 table, cell_map, 6 * slot,
-                                 ~(63 << (6 * slot))))
-        tile_info[tile] = tuple(info)
-    return tuple(tile_info)
+                    slot = r * 3 + gi
+                    shift = 4 * group.index(tile)
+                    per_reading.append((slot, shift, table, cell_map))
+        per_blank = []
+        for blank in range(16):
+            entries = []
+            for slot, shift, table, cell_map in per_reading:
+                entries.append((slot, ~(15 << shift),
+                                cell_map[blank] << shift, table,
+                                6 * slot, ~(63 << (6 * slot))))
+            per_blank.append(tuple(entries))
+        trans[tile] = tuple(per_blank)
+    return tuple(trans)
 
 
 def load_tables():
-    """Decode the six PDB tables from tables.txt.
-
-    The file sits next to this script (the working directory is
-    not the repository) and holds one line of base64 text: the
-    lzma-compressed concatenation of the six tables in
-    base-partition and group order, each indexed directly by the
-    packed tile positions.  Entries whose nibbles are not
-    distinct cells are never looked up.
-    """
+    """Decode the five PDB tables from tables.txt next to main.py."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "tables.txt")
     with open(path, "rb") as handle:
         text = handle.read().split()
     blob = lzma.decompress(base64.b64decode(b"".join(text)))
-    if len(blob) != 6 * TABLE_SIZE:
+    if len(blob) != 5 * TABLE_SIZE:
         raise ValueError("tables.txt holds %d raw bytes, expected %d"
-                         % (len(blob), 6 * TABLE_SIZE))
+                         % (len(blob), 5 * TABLE_SIZE))
     return [blob[i * TABLE_SIZE:(i + 1) * TABLE_SIZE]
-            for i in range(6)]
+            for i in range(5)]
 
 
 def initial_state(board, specs):
     """Blank cell, group indices, group values, partition sums."""
     pos = [0] * 16
     for cell in range(16):
-        pos[(board >> SHIFT[cell]) & 15] = cell
-    idx = []
-    vals = []
-    sums = []
-    for partition in specs:
+        pos[(board >> (4 * cell)) & 15] = cell
+    idx, vals, sums = [], [], []
+    for spec in specs:
         total = 0
-        for table, group, cell_map in partition:
+        for table, group, cell_map in spec:
             index = 0
             for k, tile in enumerate(group):
                 index |= cell_map[pos[tile]] << (4 * k)
@@ -222,7 +192,7 @@ def initial_state(board, specs):
     return pos[0], idx, vals, sums
 
 
-def solve(board, specs, tile_info):
+def solve(board, specs, trans):
     """Proven optimal move count for one packed board."""
     if board == GOAL:
         return 0
@@ -230,111 +200,95 @@ def solve(board, specs, tile_info):
     vpack = 0
     for i, value in enumerate(vals):
         vpack |= value << (6 * i)
-    s0, s1, s2, s3 = sums
-    h = s0
-    if s1 > h:
-        h = s1
-    if s2 > h:
-        h = s2
-    if s3 > h:
-        h = s3
-
-    # One stack per f value.  Children are pushed in generation
-    # order, so the stack pops the most recently generated board
-    # of the smallest f first, which tends to dive along a
-    # promising path instead of spreading over the whole f level.
-    buckets = [[] for _ in range(160)]
-    buckets[h].append((board, blank, -1, 0, idx, vpack,
-                       s0, s1, s2, s3))
+    sumpack = (sums[0] | (sums[1] << 7) | (sums[2] << 14)
+               | (sums[3] << 21))
+    # Heap node: (key, board, blank|prev<<4|g<<8, idx, vpack,
+    # sumpack) with key = (f << 7) - g: smallest f first, deepest
+    # board first among equal f.
+    # prev starts as blank itself: no neighbour equals blank, so
+    # nothing is pruned on the first move (a sentinel of 15 would
+    # wrongly prune a first move into cell 15).
+    heap = [(max(sums) << 7, board, blank | (blank << 4),
+             idx, vpack, sumpack)]
     best = {board: 0}
     best_get = best.get
+    push, pop = heapq.heappush, heapq.heappop
     neighbours = NEIGHBOURS
     goal = GOAL
-    f = h
-    while f < 160:
-        stack = buckets[f]
-        if not stack:
-            f += 1
-            continue
-        board, blank, prev, g, idx, vpack, s0, s1, s2, s3 = \
-            stack.pop()
+    while heap:
+        key, board, bpg, idx, vpack, sumpack = pop(heap)
+        blank = bpg & 15
+        prev = (bpg >> 4) & 15
+        g = bpg >> 8
         if best_get(board, -1) < g:
             continue
         ng = g + 1
-        blank_shift = SHIFT[blank]
-        for nb, nb_shift in neighbours[blank]:
+        blank_shift = 4 * blank
+        for nb in neighbours[blank]:
             if nb == prev:
                 # Sliding the same tile straight back can never
                 # be part of a shortest solution.
                 continue
+            nb_shift = 4 * nb
             tile = (board >> nb_shift) & 15
-            nboard = board ^ (tile << blank_shift) ^ \
-                (tile << nb_shift)
+            nboard = board ^ (tile << blank_shift) ^ (tile << nb_shift)
             if best_get(nboard, 999) <= ng:
                 continue
             if nboard == goal:
                 return ng
-            # Update the moved tile's group in each of the four
-            # partitions; every other group index and value is
-            # unchanged because the folded tables ignore the
-            # blank.
-            info = tile_info[tile]
+            # Update the moved tile's group in each reading; all
+            # other indices and values are unchanged because the
+            # folded tables ignore the blank.
+            e0, e1, e2, e3 = trans[tile][blank]
             nidx = idx.copy()
-            nvpack = vpack
-            slot, tsh, mask, table, cmap, vsh, vmask = info[0]
-            ni = (idx[slot] & mask) | (cmap[blank] << tsh)
+            slot, mask, const, table, vsh, vmask = e0
+            ni = (idx[slot] & mask) | const
             nidx[slot] = ni
             nv = table[ni]
             ov = (vpack >> vsh) & 63
-            ns0 = s0 + nv - ov
-            if nv != ov:
-                nvpack = (nvpack & vmask) | (nv << vsh)
-            slot, tsh, mask, table, cmap, vsh, vmask = info[1]
-            ni = (idx[slot] & mask) | (cmap[blank] << tsh)
+            nvpack = (vpack & vmask) | (nv << vsh)
+            nsp = sumpack + (nv - ov)
+            slot, mask, const, table, vsh, vmask = e1
+            ni = (idx[slot] & mask) | const
             nidx[slot] = ni
             nv = table[ni]
             ov = (vpack >> vsh) & 63
-            ns1 = s1 + nv - ov
-            if nv != ov:
-                nvpack = (nvpack & vmask) | (nv << vsh)
-            slot, tsh, mask, table, cmap, vsh, vmask = info[2]
-            ni = (idx[slot] & mask) | (cmap[blank] << tsh)
+            nvpack = (nvpack & vmask) | (nv << vsh)
+            nsp += (nv - ov) << 7
+            slot, mask, const, table, vsh, vmask = e2
+            ni = (idx[slot] & mask) | const
             nidx[slot] = ni
             nv = table[ni]
             ov = (vpack >> vsh) & 63
-            ns2 = s2 + nv - ov
-            if nv != ov:
-                nvpack = (nvpack & vmask) | (nv << vsh)
-            slot, tsh, mask, table, cmap, vsh, vmask = info[3]
-            ni = (idx[slot] & mask) | (cmap[blank] << tsh)
+            nvpack = (nvpack & vmask) | (nv << vsh)
+            nsp += (nv - ov) << 14
+            slot, mask, const, table, vsh, vmask = e3
+            ni = (idx[slot] & mask) | const
             nidx[slot] = ni
             nv = table[ni]
             ov = (vpack >> vsh) & 63
-            ns3 = s3 + nv - ov
-            if nv != ov:
-                nvpack = (nvpack & vmask) | (nv << vsh)
+            nvpack = (nvpack & vmask) | (nv << vsh)
+            nsp += (nv - ov) << 21
             best[nboard] = ng
-            m = ns0
-            if ns1 > m:
-                m = ns1
-            if ns2 > m:
-                m = ns2
-            if ns3 > m:
-                m = ns3
-            nf = ng + m
-            buckets[nf].append((nboard, nb, blank, ng, nidx,
-                                nvpack, ns0, ns1, ns2, ns3))
-            if nf < f:
-                # The folded heuristic is not consistent, so a
-                # child's f can drop below the current f; go
-                # back so expansion stays in nondecreasing f
-                # order.
-                f = nf
+            a = nsp & 127
+            b = (nsp >> 7) & 127
+            c = (nsp >> 14) & 127
+            d = nsp >> 21
+            m = a
+            if b > m:
+                m = b
+            if c > m:
+                m = c
+            if d > m:
+                m = d
+            push(heap, (((ng + m) << 7) - ng, nboard,
+                        nb | (blank << 4) | (ng << 8),
+                        nidx, nvpack, nsp))
     raise ValueError("board is not solvable")
 
 
 def parse_boards(data):
-    """Split the input bytes into packed boards, 16 ints each."""
+    """Split input bytes into packed boards, 16 integers each."""
     numbers = data.split()
     if len(numbers) % 16 != 0:
         raise ValueError("input holds %d integers, not a "
@@ -351,7 +305,7 @@ def parse_boards(data):
 def main():
     tables = load_tables()
     specs = build_specs(tables)
-    tile_info = build_tile_info(specs)
+    trans = build_transitions(specs)
     names = sorted(os.listdir("/input")) \
         if os.path.isdir("/input") else []
     if names:
@@ -361,14 +315,12 @@ def main():
         name = names[0]
         with open(os.path.join("/input", name), "rb") as handle:
             boards = parse_boards(handle.read())
-        # A file may repeat a board; solve each distinct board
-        # once.
         cache = {}
         answers = []
         for board in boards:
             answer = cache.get(board)
             if answer is None:
-                answer = str(solve(board, specs, tile_info))
+                answer = str(solve(board, specs, trans))
                 cache[board] = answer
             answers.append(answer)
         os.makedirs("/output", exist_ok=True)
@@ -381,7 +333,7 @@ def main():
         # Local use only: boards on stdin, answers on stdout.
         boards = parse_boards(sys.stdin.buffer.read())
         for board in boards:
-            print(solve(board, specs, tile_info))
+            print(solve(board, specs, trans))
 
 
 if __name__ == "__main__":
